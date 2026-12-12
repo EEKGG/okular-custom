@@ -1,0 +1,344 @@
+--- a/core/document.cpp
++++ b/core/document.cpp
+@@ -3166,6 +3166,30 @@
+     return QString();
+ }
+ 
++QSizeF Document::pageSizeInPoints(int pageNumber) const
++{
++    const Page *p = page(pageNumber);
++    if (!p || !d->m_generator) {
++        return {};
++    }
++
++    const QSizeF size(p->width(), p->height());
++    switch (d->m_generator->pagesSizeMetric()) {
++    case Generator::Points:
++        return size;
++    case Generator::Pixels: {
++        QSizeF dpi = d->m_generator->dpi();
++        if (p->rotation() % 2) {
++            dpi.transpose();
++        }
++        return QSizeF(size.width() * 72.0 / dpi.width(), size.height() * 72.0 / dpi.height());
++    }
++    case Generator::None:
++        return {};
++    }
++    return {};
++}
++
+ static bool shouldCancelRenderingBecauseOf(const PixmapRequest &executingRequest, const PixmapRequest &otherRequest)
+ {
+     // New request has higher priority -> cancel
+--- a/core/document.h
++++ b/core/document.h
+@@ -416,6 +416,12 @@
+     QString pageSizeString(int page) const;
+ 
+     /**
++     * Returns the size of @p page in points (1/72 inch), including user rotation.
++     * Returns an invalid size if the page or its physical dimensions are unavailable.
++     */
++    QSizeF pageSizeInPoints(int page) const;
++
++    /**
+      * Returns the gui client of the generator, if it provides one.
+      */
+     KXMLGUIClient *guiClient();
+--- a/part/annotationactionhandler.cpp
++++ b/part/annotationactionhandler.cpp
+@@ -8,6 +8,7 @@
+ 
+ // qt includes
+ #include <QActionGroup>
++#include <QApplication>
+ #include <QBitmap>
+ #include <QColorDialog>
+ #include <QFileInfo>
+@@ -69,7 +70,6 @@
+         , currentColor(QColor())
+         , currentInnerColor(QColor())
+         , currentFont(QFont())
+-        , currentWidth(-1)
+         , selectedBuiltinTool(-1)
+         , textToolsEnabled(false)
+     {
+@@ -138,7 +138,6 @@
+     QColor currentColor;
+     QColor currentInnerColor;
+     QFont currentFont;
+-    int currentWidth;
+ 
+     int selectedBuiltinTool;
+     bool textToolsEnabled;
+@@ -157,7 +156,7 @@
+ 
+ };
+ 
+-const QList<double> AnnotationActionHandlerPrivate::widthStandardValues = {1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5};
++const QList<double> AnnotationActionHandlerPrivate::widthStandardValues = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5};
+ 
+ const QList<double> AnnotationActionHandlerPrivate::opacityStandardValues = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0};
+ 
+@@ -241,7 +240,14 @@
+ 
+     // if the width value is not a default one, insert a new action in the width list
+     if (annElement.hasAttribute(QStringLiteral("width"))) {
+-        double width = annElement.attribute(QStringLiteral("width")).toDouble();
++        const double width = annElement.attribute(QStringLiteral("width")).toDouble();
++        const bool isInk = annotType == QStringLiteral("ink");
++        const auto widthActions = aWidth->actions();
++        for (QAction *action : widthActions) {
++            if (action->data().isValid() && action->data().toDouble() < 1.0) {
++                action->setVisible(isInk || action->data().toDouble() == width);
++            }
++        }
+         aCustomWidth = selectActionItem(aWidth, aCustomWidth, width, widthStandardValues, widthIcon(width), i18nc("@item:inlistbox", "Width %1", width));
+     }
+ 
+@@ -283,6 +289,7 @@
+ 
+     aAddToQuickTools->setEnabled(isAnnotationSelected);
+     aWidth->setEnabled(isLine || isShape);
++    aWidth->setIcon(QIcon::fromTheme(QStringLiteral("edit-line-width")));
+     aColor->setEnabled(isAnnotationSelected && !isStamp);
+     aInnerColor->setEnabled(isShape);
+     aOpacity->setEnabled(isAnnotationSelected);
+@@ -304,7 +311,12 @@
+     }
+ 
+     if (isLine || isShape) {
+-        aWidth->setToolTip(i18nc("@info:tooltip", "Annotation line width"));
++        if (const QAction *selectedWidth = aWidth->currentAction()) {
++            aWidth->setIcon(selectedWidth->icon());
++            aWidth->setToolTip(selectedWidth->text());
++        } else {
++            aWidth->setToolTip(i18nc("@info:tooltip", "Annotation line width"));
++        }
+     } else {
+         aWidth->setToolTip(i18nc("@info:tooltip", "Annotation line width (Current annotation has no line width)"));
+     }
+@@ -453,7 +465,7 @@
+     pm.fill(Qt::transparent);
+     QPainter p(&pm);
+     p.setRenderHint(QPainter::Antialiasing);
+-    p.setPen(QPen(Qt::black, 2 * width, Qt::SolidLine, Qt::RoundCap));
++    p.setPen(QPen(QApplication::palette().color(QPalette::WindowText), 2 * width, Qt::SolidLine, Qt::RoundCap));
+     p.drawLine(0, pm.height() / 2, pm.width(), pm.height() / 2);
+     p.end();
+     return QIcon(pm);
+@@ -684,6 +696,7 @@
+     d->aWidth->setToolBarMode(KSelectAction::MenuMode);
+     for (auto width : d->widthStandardValues) {
+         KToggleAction *ann = new KToggleAction(d->widthIcon(width), i18nc("@item:inlistbox", "Width %1", width), this);
++        ann->setData(width);
+         d->aWidth->addAction(ann);
+         connect(ann, &QAction::triggered, this, [this, width]() { d->annotator->setAnnotationWidth(width); });
+     }
+--- a/part/annotationtools.cpp
++++ b/part/annotationtools.cpp
+@@ -11,9 +11,12 @@
+ #include <QCursor>
+ #include <QEvent>
+ #include <QMouseEvent>
++#include <QtMath>
+ 
+ // local includes
+ #include "core/annotations.h"
++#include "core/document.h"
++#include "core/page.h"
+ 
+ AnnotatorEngine::AnnotatorEngine(const QDomElement &engineElement)
+     : m_engineElement(engineElement)
+@@ -93,8 +96,10 @@
+ }
+ 
+ /** SmoothPathEngine */
+-SmoothPathEngine::SmoothPathEngine(const QDomElement &engineElement)
++SmoothPathEngine::SmoothPathEngine(const QDomElement &engineElement, const Okular::Document *document)
+     : AnnotatorEngine(engineElement)
++    , m_document(document)
++    , m_width(m_annotElement.attribute(QStringLiteral("width"), document ? QStringLiteral("0.3") : QStringLiteral("2")).toDouble())
+     , compositionMode(QPainter::CompositionMode_SourceOver)
+ {
+     // parse engine specific attributes
+@@ -103,7 +108,16 @@
+     }
+ }
+ 
+-QRect SmoothPathEngine::event(EventType type, Button button, Modifiers /*modifiers*/, double nX, double nY, double xScale, double yScale, const Okular::Page * /*page*/)
++QRect SmoothPathEngine::repaintRect(const Okular::NormalizedRect &rect, double xScale, double yScale) const
++{
++    const double xPixelsPerPoint = m_pageSizeInPoints.isEmpty() ? 1.0 : xScale / m_pageSizeInPoints.width();
++    const double yPixelsPerPoint = m_pageSizeInPoints.isEmpty() ? 1.0 : yScale / m_pageSizeInPoints.height();
++    const int xPadding = qCeil(m_width * xPixelsPerPoint / 2.0) + 2;
++    const int yPadding = qCeil(m_width * yPixelsPerPoint / 2.0) + 2;
++    return rect.geometry(xScale, yScale).adjusted(-xPadding, -yPadding, xPadding, yPadding);
++}
++
++QRect SmoothPathEngine::event(EventType type, Button button, Modifiers /*modifiers*/, double nX, double nY, double xScale, double yScale, const Okular::Page *page)
+ {
+     // only proceed if pressing left button
+     if (button != Left) {
+@@ -112,6 +126,9 @@
+ 
+     // start operation
+     if (type == Press && points.isEmpty()) {
++        if (m_document && page) {
++            m_pageSizeInPoints = m_document->pageSizeInPoints(page->number());
++        }
+         lastPoint.x = nX;
+         lastPoint.y = nY;
+         totalRect.left = totalRect.right = lastPoint.x;
+@@ -138,7 +155,7 @@
+         incrementalRect.top = qMin(nextPoint.y, lastPoint.y);
+         incrementalRect.bottom = qMax(nextPoint.y, lastPoint.y);
+         lastPoint = nextPoint;
+-        return incrementalRect.geometry((int)xScale, (int)yScale);
++        return repaintRect(incrementalRect, xScale, yScale);
+         //}
+     }
+     // terminate process
+@@ -148,21 +165,31 @@
+         } else {
+             m_creationCompleted = true;
+         }
+-        return totalRect.geometry((int)xScale, (int)yScale);
++        return repaintRect(totalRect, xScale, yScale);
+     }
+     return QRect();
+ }
+ 
+ void SmoothPathEngine::paint(QPainter *painter, double xScale, double yScale, const QRect & /*clipRect*/)
+ {
+-    const double penWidth = m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("1")).toInt();
+     const qreal opacity = m_annotElement.attribute(QStringLiteral("opacity"), QStringLiteral("1.0")).toDouble();
+-
+-    // use engine's color for painting
+-    const SmoothPath path(points, QPen(m_engineColor, penWidth), opacity, compositionMode);
+-
+-    // draw the path
++    const QColor color(m_annotElement.hasAttribute(QStringLiteral("color")) ? m_annotElement.attribute(QStringLiteral("color")) : m_engineColor);
++    QPen pen(color);
++    pen.setWidthF(m_width);
++
++    painter->save();
++    painter->setRenderHint(QPainter::Antialiasing);
++    if (!m_pageSizeInPoints.isEmpty()) {
++        // Draw in document points so zoom and screen scaling affect the pen and path together.
++        painter->scale(xScale / m_pageSizeInPoints.width(), yScale / m_pageSizeInPoints.height());
++        xScale = m_pageSizeInPoints.width();
++        yScale = m_pageSizeInPoints.height();
++        pen.setCapStyle(Qt::RoundCap);
++        pen.setJoinStyle(Qt::RoundJoin);
++    }
++    const SmoothPath path(points, pen, opacity, compositionMode);
+     path.paint(painter, xScale, yScale);
++    painter->restore();
+ }
+ 
+ void SmoothPath::paint(QPainter *painter, double xScale, double yScale) const
+@@ -201,9 +228,7 @@
+     if (typeString == QLatin1String("Ink")) {
+         Okular::InkAnnotation *ia = new Okular::InkAnnotation();
+         ann = ia;
+-        if (m_annotElement.hasAttribute(QStringLiteral("width"))) {
+-            ann->style().setWidth(m_annotElement.attribute(QStringLiteral("width")).toDouble());
+-        }
++        ann->style().setWidth(m_width);
+         // fill points
+         QList<QList<Okular::NormalizedPoint>> list = ia->inkPaths();
+         list.append(points);
+@@ -233,10 +258,9 @@
+ 
+     QColor color(m_annotElement.hasAttribute(QStringLiteral("color")) ? m_annotElement.attribute(QStringLiteral("color")) : m_engineColor);
+ 
+-    const int width = m_annotElement.attribute(QStringLiteral("width"), QStringLiteral("2")).toInt();
+     const qreal opacity = m_annotElement.attribute(QStringLiteral("opacity"), QStringLiteral("1.0")).toDouble();
+ 
+-    return SmoothPath(points, QPen(color, width), opacity, compositionMode);
++    return SmoothPath(points, QPen(color, m_width), opacity, compositionMode);
+ }
+ 
+ /* kate: replace-tabs on; indent-width 4; */
+--- a/part/annotationtools.h
++++ b/part/annotationtools.h
+@@ -20,6 +20,7 @@
+ namespace Okular
+ {
+ class Annotation;
++class Document;
+ class Page;
+ }
+ 
+@@ -99,9 +100,9 @@
+ class SmoothPathEngine : public AnnotatorEngine
+ {
+ public:
+-    explicit SmoothPathEngine(const QDomElement &engineElement);
++    explicit SmoothPathEngine(const QDomElement &engineElement, const Okular::Document *document = nullptr);
+ 
+-    QRect event(EventType type, Button button, Modifiers modifiers, double nX, double nY, double xScale, double yScale, const Okular::Page * /*page*/) override;
++    QRect event(EventType type, Button button, Modifiers modifiers, double nX, double nY, double xScale, double yScale, const Okular::Page *page) override;
+ 
+     void paint(QPainter *painter, double xScale, double yScale, const QRect & /*clipRect*/) override;
+ 
+@@ -110,6 +111,12 @@
+     SmoothPath endSmoothPath();
+ 
+ private:
++    QRect repaintRect(const Okular::NormalizedRect &rect, double xScale, double yScale) const;
++
++    const Okular::Document *const m_document;
++    const double m_width;
++    QSizeF m_pageSizeInPoints;
++
+     // data
+     QList<Okular::NormalizedPoint> points;
+     Okular::NormalizedRect totalRect;
+--- a/part/annotationwidgets.cpp
++++ b/part/annotationwidgets.cpp
+@@ -623,7 +623,8 @@
+     m_spinSize = new QDoubleSpinBox(widget);
+     formlayout->addRow(i18n("&Width:"), m_spinSize);
+ 
+-    m_spinSize->setRange(1, 100);
++    m_spinSize->setRange(0.1, 100);
++    m_spinSize->setSingleStep(0.1);
+     m_spinSize->setValue(m_inkAnn->style().width());
+ 
+     connect(m_spinSize, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &AnnotationWidget::dataChanged);
+--- a/part/data/tools.xml
++++ b/part/data/tools.xml
+@@ -97,7 +97,7 @@
+     </tool>
+     <tool id="8" type="ink">
+         <engine type="SmoothLine" color="#00ff00">
+-            <annotation type="Ink" color="#ff00ff00" width="2" />
++            <annotation type="Ink" color="#ff00ff00" width="0.3" />
+         </engine>
+     </tool>
+     <tool id="9" type="straight-line" name="Arrow">
+--- a/part/editannottooldialog.cpp
++++ b/part/editannottooldialog.cpp
+@@ -292,7 +292,7 @@
+         m_stubann = ta;
+     } else if (toolType == ToolInk) {
+         m_stubann = new Okular::InkAnnotation();
+-        m_stubann->style().setWidth(2.0);
++        m_stubann->style().setWidth(0.3);
+         m_stubann->style().setColor(Qt::green);
+     } else if (toolType == ToolStraightLine) {
+         Okular::LineAnnotation *la = new Okular::LineAnnotation();
+--- a/part/pageviewannotator.cpp
++++ b/part/pageviewannotator.cpp
+@@ -1379,7 +1379,7 @@
+             // create the AnnotatorEngine
+             QString type = engineElement.attribute(QStringLiteral("type"));
+             if (type == QLatin1String("SmoothLine")) {
+-                m_engine = new SmoothPathEngine(engineElement);
++                m_engine = new SmoothPathEngine(engineElement, m_document);
+             } else if (type == QLatin1String("PickPoint")) {
+                 m_engine = new PickPointEngine(m_pageView, engineElement);
+             } else if (type == QLatin1String("PolyLine")) {
