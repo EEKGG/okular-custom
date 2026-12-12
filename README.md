@@ -3,7 +3,7 @@
 Fedora’nın Okular 26.08.3 kaynak RPM’i üzerine hazırlanmış iki yama içerir. Hazır RPM’ler Fedora 44 x86_64 içindir.
 
 - **Freehand Line** kalınlığı 0,1–0,9 aralığında onda birer adımla seçilebilir. Mevcut 1 ve üzeri seçenekler korunur. Yeni profiller 0,3 ile başlar ve Özellikler penceresi `0,45` gibi değerleri kabul eder. PDF kaydedilip yeniden açıldığında ondalıklı kalınlık korunur.
-- **Orta fare tuşuyla kaydırma** için belge üzerinde tekerleğe basılı tutup fareyi aşağı veya yukarı sürükleyin. Görünüm aynı yönde kayar. Freehand Line açıkken de çalışır. Yakınlaştırmak için `Ctrl` basılıyken tekerleği çevirin.
+- **Orta fare tuşuyla otomatik kaydırma** için belge üzerinde tekerleğe basılı tutup fareyi aşağı veya yukarı çekin. Fare başlangıç noktasından uzaklaştıkça belge o yönde daha hızlı akar. Fareyi sabit tutsanız da sayfalar arasında kaydırma sürer. Başlangıç noktasına dönmek veya tuşu bırakmak hareketi durdurur. Bu hareket Freehand Line açıkken de çalışır ve tek sayfa görünümü seçiliyse tuş bırakıldığında görünüm geri gelir. Yakınlaştırmak için `Ctrl` basılıyken tekerleği çevirin.
 
 ## Kurulum
 
@@ -12,7 +12,7 @@ Fedora’nın Okular 26.08.3 kaynak RPM’i üzerine hazırlanmış iki yama iç
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
 sudo dnf --disable-repo='*' install \
-  ./okular{,-libs,-part}-26.08.3-1.fc44.ink2.x86_64.rpm
+  ./okular{,-libs,-part}-26.08.3-1.fc44.ink3.x86_64.rpm
 rpm -q okular okular-libs okular-part
 ```
 
@@ -58,7 +58,7 @@ CMAKE_GENERATOR=Ninja rpmbuild -ba --noclean \
 
 ## Test
 
-Derlemeden sonra `bash tests/run.sh` çalıştırın. Testler paketlerden ikili dosyaları çıkarır ve geçici Okular profilleriyle çalışır. Çizim önizlemesini, PDF’nin yeniden açılmasını, kalınlık seçiminin saklanmasını, iki yönde orta tuşla kaydırmayı, Freehand Line açıkken kaydırmayı ve `Ctrl` + tekerlekle yakınlaştırmayı kontrol eder. Örnek PDF ve günlükler `tests/run.*` dizininde oluşur.
+Derlemeden sonra `bash tests/run.sh` çalıştırın. Testler paketlerden ikili dosyaları çıkarır ve geçici Okular profilleriyle çalışır. Çizim önizlemesini, PDF’nin yeniden açılmasını ve kalınlık seçiminin saklanmasını kontrol eder. Kaydırma testi hızın mesafeye göre artmasını, fare sabitken hareketin sürmesini, iki yönde belge uçlarına ulaşmayı, tek sayfa görünümünün geri gelmesini ve `Ctrl` + tekerlekle yakınlaştırmayı doğrular. Örnek PDF ve günlükler `tests/run.*` dizininde oluşur.
 
 Önizleme ve PDF aynı kalınlığı nokta cinsinden kullanır. Test koşullarında Qt ile Poppler’ın kenar yumuşatması arasında bir pikselin altında fark ölçülmüştür.
 

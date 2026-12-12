@@ -4,7 +4,7 @@ set -euo pipefail
 workspace=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd "$workspace"
 payload="$workspace/tests/payload"
-release=${1:-26.08.3-1.fc44.ink2.x86_64}
+release=${1:-26.08.3-1.fc44.ink3.x86_64}
 source_dir="${OKULAR_SOURCE_DIR:-$workspace/rpmbuild/BUILD/okular-26.08.3-build/okular-26.08.3}"
 generated_headers="${OKULAR_CMAKE_BUILD_DIR:-$source_dir/redhat-linux-build}"
 build_env=()
@@ -25,6 +25,7 @@ output=$(mktemp -d "$workspace/tests/run.XXXXXX")
 mkdir -m 700 "$output"/{config,data,cache,state,runtime}
 printf '[Identity]\nIdentityAuthor=Okular RPM Test\n[Zoom]\nZoomMode=2\n[PageView]\nDragBeyondScreenEdges=false\n' > "$output/config/okularpartrc"
 python3 tests/make-blank-pdf.py "$output/blank.pdf"
+python3 tests/make-blank-pdf.py "$output/multipage.pdf" 6
 
 export XDG_CONFIG_HOME="$output/config"
 export XDG_DATA_HOME="$output/data"
@@ -39,7 +40,7 @@ export QT_QPA_PLATFORM=offscreen
 export QT_SCALE_FACTOR=1
 export LC_ALL=C.UTF-8
 export OKULAR_INK_TEST_OUTPUT="$output"
-export OKULAR_SCROLL_TEST_PDF="$source_dir/autotests/data/simple-multipage.pdf"
+export OKULAR_SCROLL_TEST_PDF="$output/multipage.pdf"
 
 printf '%s\n' "$output"
 "${build_env[@]}" "$payload/usr/bin/okular" --version

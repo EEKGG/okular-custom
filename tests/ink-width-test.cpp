@@ -28,6 +28,7 @@ class PartTest : public QObject
 private Q_SLOTS:
     void roundTrip();
     void restart();
+    void middleButtonScroll_data();
     void middleButtonScroll();
 
 private:
@@ -234,52 +235,102 @@ void PartTest::restart()
     QCOMPARE(widthMenu->toolTip(), widthMenu->currentAction()->text());
 }
 
+void PartTest::middleButtonScroll_data()
+{
+    QTest::addColumn<bool>("continuous");
+    QTest::addColumn<bool>("withFreehand");
+    QTest::newRow("continuous") << true << false;
+    QTest::newRow("single-page-with-freehand") << false << true;
+}
+
 void PartTest::middleButtonScroll()
 {
+    QFETCH(bool, continuous);
+    QFETCH(bool, withFreehand);
     Part part(nullptr, {});
     showPdf(part, qEnvironmentVariable("OKULAR_SCROLL_TEST_PDF"));
     auto *pageView = part.m_pageView.data();
     auto *viewport = pageView->viewport();
     auto *verticalBar = pageView->verticalScrollBar();
-    const View &view = *pageView;
+    View &view = *pageView;
+    view.setCapability(View::Continuous, continuous);
+    part.m_document->setViewportPage(0);
+    QTRY_COMPARE(part.m_document->currentPage(), 0u);
+    QCOMPARE(view.capability(View::Continuous).toBool(), continuous);
     const QVariant zoom = view.capability(View::Zoom);
     QVERIFY(zoom.toDouble() > 0);
-    QVERIFY(verticalBar->maximum() > 400);
+    const unsigned int lastPage = part.m_document->pages() - 1;
+    QVERIFY(lastPage >= 3);
+    const int originalMaximum = verticalBar->maximum();
 
     auto *freehand = part.actionCollection()->action(QStringLiteral("annotation_freehand_line"));
     QVERIFY(freehand);
-    const QPoint start = viewport->rect().center();
-    const QPoint down = start + QPoint(20, 120);
-    const QPoint up = start + QPoint(0, 45);
-    const int horizontalPosition = pageView->horizontalScrollBar()->value();
-    for (bool withFreehand : {false, true}) {
-        if (withFreehand) {
-            freehand->trigger();
-            QVERIFY(freehand->isChecked());
-        }
-        const int initialPosition = verticalBar->value();
-        sendMouse(viewport, QEvent::MouseButtonPress, start, Qt::MiddleButton, Qt::MiddleButton);
-        QCOMPARE(pageView->cursor().shape(), Qt::SizeVerCursor);
-        sendMouse(viewport, QEvent::MouseMove, start + QPoint(10, 60), Qt::NoButton, Qt::MiddleButton);
-        sendMouse(viewport, QEvent::MouseMove, down, Qt::NoButton, Qt::MiddleButton);
-        QTRY_COMPARE_WITH_TIMEOUT(verticalBar->value(), initialPosition + 120, 1000);
-        QCOMPARE(pageView->cursor().shape(), Qt::SizeVerCursor);
-        sendMouse(viewport, QEvent::MouseMove, up, Qt::NoButton, Qt::MiddleButton);
-        QTRY_COMPARE_WITH_TIMEOUT(verticalBar->value(), initialPosition + 45, 1000);
-        QCOMPARE(pageView->horizontalScrollBar()->value(), horizontalPosition);
-        QCOMPARE(view.capability(View::Zoom), zoom);
-        sendMouse(viewport, QEvent::MouseButtonRelease, up, Qt::MiddleButton, Qt::NoButton);
-        QVERIFY(pageView->cursor().shape() != Qt::SizeVerCursor);
-        sendMouse(viewport, QEvent::MouseMove, down, Qt::NoButton, Qt::NoButton);
-        QCOMPARE(verticalBar->value(), initialPosition + 45);
-        QVERIFY(part.m_document->page(0)->annotations().isEmpty());
-        QCOMPARE(freehand->isChecked(), withFreehand);
+    if (withFreehand) {
+        freehand->trigger();
+        QVERIFY(freehand->isChecked());
     }
 
+    const QPoint start = viewport->rect().center();
+    const int horizontalPosition = pageView->horizontalScrollBar()->value();
+    sendMouse(viewport, QEvent::MouseButtonPress, start, Qt::MiddleButton, Qt::MiddleButton);
+    QCOMPARE(pageView->cursor().shape(), Qt::SizeVerCursor);
+    const int initialPosition = verticalBar->value();
+    QTest::qWait(80);
+    QCOMPARE(verticalBar->value(), initialPosition);
+    QCOMPARE(verticalBar->maximum(), originalMaximum);
+
+    sendMouse(viewport, QEvent::MouseMove, start + QPoint(0, 26), Qt::NoButton, Qt::MiddleButton);
+    QTRY_VERIFY_WITH_TIMEOUT(verticalBar->value() > initialPosition, 1000);
+    if (!continuous) {
+        QVERIFY(verticalBar->maximum() > originalMaximum);
+        QCOMPARE(view.capability(View::Continuous).toBool(), false);
+    }
+    const int slowStart = verticalBar->value();
+    QTest::qWait(220);
+    const int slowDistance = verticalBar->value() - slowStart;
+    QVERIFY(slowDistance > 0);
+
+    sendMouse(viewport, QEvent::MouseMove, start + QPoint(20, 140), Qt::NoButton, Qt::MiddleButton);
+    const int fastStart = verticalBar->value();
+    QTest::qWait(220);
+    const int fastDistance = verticalBar->value() - fastStart;
+    QVERIFY2(fastDistance > slowDistance * 3, qPrintable(QStringLiteral("Slow %1 px, fast %2 px").arg(slowDistance).arg(fastDistance)));
+
+    sendMouse(viewport, QEvent::MouseMove, start, Qt::NoButton, Qt::MiddleButton);
+    const int pausedPosition = verticalBar->value();
+    QTest::qWait(80);
+    QCOMPARE(verticalBar->value(), pausedPosition);
+    QCOMPARE(pageView->horizontalScrollBar()->value(), horizontalPosition);
+    QCOMPARE(view.capability(View::Zoom), zoom);
+
+    const QPoint farDown = start + QPoint(0, viewport->height() * 0.44);
+    const QPoint farUp = start - QPoint(0, viewport->height() * 0.44);
+    sendMouse(viewport, QEvent::MouseMove, farDown, Qt::NoButton, Qt::MiddleButton);
+    QTRY_COMPARE_WITH_TIMEOUT(part.m_document->currentPage(), lastPage, 6000);
+    QTRY_COMPARE_WITH_TIMEOUT(verticalBar->value(), verticalBar->maximum(), 2500);
+    sendMouse(viewport, QEvent::MouseMove, farUp, Qt::NoButton, Qt::MiddleButton);
+    QTRY_COMPARE_WITH_TIMEOUT(part.m_document->currentPage(), 0u, 6000);
+    QTRY_COMPARE_WITH_TIMEOUT(verticalBar->value(), verticalBar->minimum(), 2500);
+
+    sendMouse(viewport, QEvent::MouseMove, farDown, Qt::NoButton, Qt::MiddleButton);
+    QTRY_VERIFY_WITH_TIMEOUT(part.m_document->currentPage() > 0, 2500);
+    const auto pageOnRelease = part.m_document->currentPage();
+    sendMouse(viewport, QEvent::MouseButtonRelease, farDown, Qt::MiddleButton, Qt::NoButton);
+    QVERIFY(pageView->cursor().shape() != Qt::SizeVerCursor);
+    QCOMPARE(view.capability(View::Continuous).toBool(), continuous);
+    QCOMPARE(verticalBar->maximum(), originalMaximum);
+    const int stoppedPosition = verticalBar->value();
+    QTest::qWait(120);
+    QCOMPARE(part.m_document->currentPage(), pageOnRelease);
+    QCOMPARE(verticalBar->value(), stoppedPosition);
+    QVERIFY(!part.isModified());
+    QCOMPARE(freehand->isChecked(), withFreehand);
+
     const int scrolledPosition = verticalBar->value();
+    const auto scrolledPage = part.m_document->currentPage();
     QWheelEvent scrollWheel(start, viewport->mapToGlobal(start), {}, {0, -120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(viewport, &scrollWheel);
-    QTRY_VERIFY(verticalBar->value() > scrolledPosition);
+    QTRY_VERIFY(verticalBar->value() > scrolledPosition || part.m_document->currentPage() > scrolledPage);
     QCOMPARE(view.capability(View::Zoom), zoom);
     QWheelEvent zoomWheel(start, viewport->mapToGlobal(start), {}, {0, 120}, Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(viewport, &zoomWheel);

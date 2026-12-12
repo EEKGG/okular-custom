@@ -8,24 +8,50 @@
  #include <stdlib.h>
  
  // local includes
-@@ -167,7 +168,7 @@
+@@ -167,7 +168,12 @@
      QPointF mousePressPos;
      QPointF mouseSelectPos;
      QPointF previousMouseMovePos;
 -    qreal mouseMidLastY = 0.0;
-+    std::optional<int> middleScrollLastY;
++    std::optional<int> middleScrollOriginY;
++    QTimer middleScrollTimer;
++    QElapsedTimer middleScrollClock;
++    double middleScrollSpeed = 0.0;
++    double middleScrollRemainder = 0.0;
++    bool middleScrollContinuousLayout = false;
      bool mouseSelecting = false;
      QRect mouseSelectionRect;
      QColor mouseSelectionColor;
-@@ -1252,6 +1253,7 @@
+@@ -446,6 +452,9 @@
+     connect(horizontalScrollBar(), &QAbstractSlider::actionTriggered, this, update_scroller, Qt::QueuedConnection);
+ 
+     connect(&d->dragScrollTimer, &QTimer::timeout, this, &PageView::slotDragScroll);
++    d->middleScrollTimer.setInterval(16);
++    d->middleScrollTimer.setTimerType(Qt::PreciseTimer);
++    connect(&d->middleScrollTimer, &QTimer::timeout, this, &PageView::scrollFromMiddleButton);
+ 
+     d->leftClickTimer.setSingleShot(true);
+     connect(&d->leftClickTimer, &QTimer::timeout, this, &PageView::slotShowSizeAllCursor);
+@@ -1252,6 +1261,9 @@
  
      // mouseAnnotation must not access our PageViewItem widgets any longer
      d->mouseAnnotation->reset();
-+    d->middleScrollLastY.reset();
++    d->middleScrollTimer.stop();
++    d->middleScrollOriginY.reset();
++    d->middleScrollContinuousLayout = false;
  
      // delete all widgets (one for each page in pageSet)
      qDeleteAll(d->items);
-@@ -1549,11 +1551,8 @@
+@@ -1471,7 +1483,7 @@
+ #endif
+     // relayout in "Single Pages" mode or if a relayout is pending
+     d->blockPixmapsRequest = true;
+-    if (!getContinuousMode() || d->dirtyLayout) {
++    if ((!getContinuousMode() && !d->middleScrollContinuousLayout) || d->dirtyLayout) {
+         slotRelayoutPages();
+     }
+ 
+@@ -1549,11 +1561,8 @@
              expandedRect.adjust(-1, -1, 3, 3);
              viewport()->update(expandedRect);
  
@@ -39,7 +65,7 @@
              break;
          }
      }
-@@ -2109,7 +2108,7 @@
+@@ -2109,7 +2118,7 @@
          e->ignore();
      }
  
@@ -48,7 +74,7 @@
      if ((d->mouseSelecting && e->key() != Qt::Key_Escape) || (QApplication::mouseButtons() & Qt::MiddleButton)) {
          return;
      }
-@@ -2209,7 +2208,8 @@
+@@ -2209,7 +2218,8 @@
      }
  
      if (e->key() == Qt::Key_Control) {
@@ -58,7 +84,7 @@
      }
  }
  
-@@ -2253,26 +2253,6 @@
+@@ -2253,26 +2263,6 @@
      }
  }
  
@@ -85,7 +111,7 @@
  void PageView::mouseMoveEvent(QMouseEvent *e)
  {
      d->previousMouseMovePos = e->globalPosition();
-@@ -2282,26 +2262,26 @@
+@@ -2282,25 +2272,12 @@
          return;
      }
  
@@ -93,39 +119,30 @@
 -    if (e->buttons() & Qt::MiddleButton) {
 -        int deltaY = d->mouseMidLastY - e->globalPosition().y();
 -        d->mouseMidLastY = e->globalPosition().y();
-+    if (d->middleScrollLastY && (e->buttons() & Qt::MiddleButton)) {
-+        const int mouseY = qRound(e->globalPosition().y());
-+        int deltaY = mouseY - *d->middleScrollLastY;
-+        d->middleScrollLastY = mouseY;
- 
+-
 -        const float upperZoomLimit = d->document->supportsTiles() ? 99.99 : 3.99;
 -
 -        // Wrap mouse cursor
-+        const QScrollBar *verticalBar = verticalScrollBar();
-+        const int scrollY = verticalBar->value();
-         if (Okular::Settings::dragBeyondScreenEdges()) {
-             Qt::Edges wrapEdges;
+-        if (Okular::Settings::dragBeyondScreenEdges()) {
+-            Qt::Edges wrapEdges;
 -            wrapEdges.setFlag(Qt::TopEdge, d->zoomFactor < upperZoomLimit);
 -            wrapEdges.setFlag(Qt::BottomEdge, d->zoomFactor > 0.101);
 -
 -            deltaY += CursorWrapHelper::wrapCursor(e->globalPosition().toPoint(), wrapEdges).y();
-+            wrapEdges.setFlag(Qt::TopEdge, scrollY > verticalBar->minimum());
-+            wrapEdges.setFlag(Qt::BottomEdge, scrollY < verticalBar->maximum());
-+            deltaY -= CursorWrapHelper::wrapCursor(e->globalPosition().toPoint(), wrapEdges).y();
++    if (d->middleScrollOriginY) {
++        if (e->buttons() & Qt::MiddleButton) {
++            updateMiddleScrollSpeed(qRound(e->globalPosition().y()) - *d->middleScrollOriginY);
++            return;
          }
- 
+-
 -        // update zoom level, perform zoom and redraw
 -        continuousZoom(deltaY);
-+        if (deltaY != 0) {
-+            scrollTo(horizontalScrollBar()->value(), scrollY + deltaY);
-+        }
-         return;
+-        return;
++        stopMiddleScroll();
      }
-+    d->middleScrollLastY.reset();
  
      const QPoint eventPos = contentAreaPoint(e->pos());
- 
-@@ -2410,7 +2390,7 @@
+@@ -2410,7 +2387,7 @@
          return;
      }
  
@@ -134,7 +151,7 @@
      if (d->mouseSelecting || (e->button() != Qt::MiddleButton && (e->buttons() & Qt::MiddleButton))) {
          return;
      }
-@@ -2421,11 +2401,13 @@
+@@ -2421,11 +2398,12 @@
          d->autoScrollTimer->stop();
      }
  
@@ -145,30 +162,29 @@
 -        CursorWrapHelper::startDrag();
 +        if (e->buttons() == Qt::MiddleButton) {
 +            d->scroller->stop();
-+            d->middleScrollLastY = qRound(e->globalPosition().y());
++            d->middleScrollOriginY = qRound(e->globalPosition().y());
 +            setCursor(Qt::SizeVerCursor);
-+            CursorWrapHelper::startDrag();
 +        }
          return;
      }
  
-@@ -2646,6 +2628,15 @@
+@@ -2646,6 +2624,15 @@
  
      d->leftClickTimer.stop();
  
 +    if (e->button() == Qt::MiddleButton) {
-+        d->middleScrollLastY.reset();
++        stopMiddleScroll();
 +        updateCursor(contentAreaPoint(e->pos()));
 +        return;
 +    }
-+    if (d->middleScrollLastY) {
++    if (d->middleScrollOriginY) {
 +        return;
 +    }
 +
      const bool leftButton = e->button() == Qt::LeftButton;
      const bool rightButton = e->button() == Qt::RightButton;
  
-@@ -2665,12 +2656,6 @@
+@@ -2665,12 +2652,6 @@
  
      const QPoint eventPos = contentAreaPoint(e->pos());
  
@@ -181,29 +197,122 @@
      // if we're editing an annotation, dispatch event to it
      if (d->annotator && d->annotator->active()) {
          PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
-@@ -3465,6 +3450,11 @@
+@@ -3310,6 +3291,11 @@
+ 
+ void PageView::mouseDoubleClickEvent(QMouseEvent *e)
+ {
++    if (e->button() == Qt::MiddleButton) {
++        mousePressEvent(e);
++        return;
++    }
++
+     if (e->button() == Qt::LeftButton) {
+         const QPoint eventPos = contentAreaPoint(e->pos());
+         const PageViewItem *pageItem = pickItemOnPoint(eventPos.x(), eventPos.y());
+@@ -3465,6 +3451,11 @@
  
  bool PageView::viewportEvent(QEvent *e)
  {
-+    if (e->type() == QEvent::UngrabMouse && d->middleScrollLastY) {
-+        d->middleScrollLastY.reset();
++    if (e->type() == QEvent::UngrabMouse && d->middleScrollOriginY) {
++        stopMiddleScroll();
 +        updateCursor();
 +    }
 +
      if (e->type() == QEvent::ToolTip
          // Show tool tips only for those modes that change the cursor
          // to a hand when hovering over the link.
-@@ -4273,6 +4263,10 @@
+@@ -4273,6 +4264,10 @@
  {
      // reset mouse over link it will be re-set if that still valid
      d->mouseOverLinkObject = nullptr;
-+    if (d->middleScrollLastY) {
++    if (d->middleScrollOriginY) {
 +        setCursor(Qt::SizeVerCursor);
 +        return;
 +    }
  
      // detect the underlaying page (if present)
      const PageViewItem *pageItem = pickItemOnPoint(p.x(), p.y());
+@@ -4749,7 +4744,7 @@
+     const bool centerFirstPage = facingCentered && !overrideCentering;
+     const bool facingPages = facing || centerFirstPage;
+     const bool centerLastPage = centerFirstPage && pageCount % 2 == 0;
+-    const bool continuousView = getContinuousMode();
++    const bool continuousView = getContinuousMode() || d->middleScrollContinuousLayout;
+     const int nCols = overrideCentering ? 1 : viewColumns();
+     const bool singlePageViewMode = Okular::Settings::viewMode() == Okular::Settings::EnumViewMode::Single;
+ 
+@@ -5110,7 +5105,7 @@
+         newViewport.rePos.normalizedY = focusedY;
+         // set the viewport to other observers
+         // do not update history if the viewport is autoscrolling
+-        d->document->setViewport(newViewport, this, false, d->scroller->state() != QScroller::Scrolling);
++        d->document->setViewport(newViewport, this, false, d->scroller->state() != QScroller::Scrolling && !d->middleScrollTimer.isActive());
+     }
+     d->document->setVisiblePageRects(visibleRects, this);
+ }
+@@ -5139,6 +5134,62 @@
+     d->scroller->scrollTo(d->scroller->finalPosition() + QPoint(0, delta), scrollDelay[index]);
+ }
+ 
++void PageView::updateMiddleScrollSpeed(int displacement)
++{
++    constexpr int deadZone = 8;
++    const int distance = qMax(0, qAbs(displacement) - deadZone);
++    if (distance == 0) {
++        d->middleScrollTimer.stop();
++        return;
++    }
++
++    // Pixels per second. Small movements allow slow reading, while larger ones
++    // quickly pass through pages.
++    const double speed = qMin(4800.0, distance * (5.0 + 0.035 * distance));
++    const double signedSpeed = displacement < 0 ? -speed : speed;
++    if (signedSpeed * d->middleScrollSpeed < 0.0) {
++        d->middleScrollRemainder = 0.0;
++    }
++    d->middleScrollSpeed = signedSpeed;
++
++    if (!d->middleScrollTimer.isActive()) {
++        if (!getContinuousMode() && !d->middleScrollContinuousLayout && d->items.size() > 1) {
++            d->middleScrollContinuousLayout = true;
++            slotRelayoutPages();
++        }
++        d->middleScrollRemainder = 0.0;
++        d->middleScrollClock.start();
++        d->middleScrollTimer.start();
++    }
++}
++
++void PageView::scrollFromMiddleButton()
++{
++    const double seconds = qMin<qint64>(d->middleScrollClock.restart(), 64) / 1000.0;
++    const double distance = d->middleScrollSpeed * seconds + d->middleScrollRemainder;
++    const int pixels = static_cast<int>(distance);
++    d->middleScrollRemainder = distance - pixels;
++
++    const auto *bar = verticalScrollBar();
++    if (pixels != 0) {
++        const int target = qBound(bar->minimum(), bar->value() + pixels, bar->maximum());
++        scrollTo(horizontalScrollBar()->value(), target);
++    }
++    if ((d->middleScrollSpeed < 0.0 && bar->value() == bar->minimum()) || (d->middleScrollSpeed > 0.0 && bar->value() == bar->maximum())) {
++        d->middleScrollTimer.stop();
++    }
++}
++
++void PageView::stopMiddleScroll()
++{
++    d->middleScrollTimer.stop();
++    d->middleScrollOriginY.reset();
++    if (d->middleScrollContinuousLayout) {
++        d->middleScrollContinuousLayout = false;
++        slotRelayoutPages();
++    }
++}
++
+ void PageView::slotDragScroll()
+ {
+     scrollTo(horizontalScrollBar()->value() + d->dragScrollVector.x(), verticalScrollBar()->value() + d->dragScrollVector.y());
 --- a/part/pageview.h
 +++ b/part/pageview.h
 @@ -193,8 +193,6 @@
@@ -215,3 +324,13 @@
      void mouseMoveEvent(QMouseEvent *e) override;
      void mousePressEvent(QMouseEvent *e) override;
      void mouseReleaseEvent(QMouseEvent *e) override;
+@@ -232,6 +230,9 @@
+     void textSelectionClear();
+     // updates cursor
+     void updateCursor(const QPoint p);
++    void updateMiddleScrollSpeed(int displacement);
++    void scrollFromMiddleButton();
++    void stopMiddleScroll();
+ 
+     void moveMagnifier(const QPoint p);
+     void updateMagnifier(const QPoint p);

@@ -2,11 +2,13 @@ from pathlib import Path
 import sys
 
 
-def make_blank_pdf(path: Path) -> None:
+def make_blank_pdf(path: Path, pages: int = 1) -> None:
+    page_references = " ".join(f"{number} 0 R" for number in range(3, pages + 3))
+    page = f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 144] /Resources << >> /Contents {pages + 3} 0 R >>"
     objects = (
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 144] /Resources << >> /Contents 4 0 R >>",
+        f"<< /Type /Pages /Kids [{page_references}] /Count {pages} >>".encode(),
+        *([page.encode()] * pages),
         b"<< /Length 0 >>\nstream\n\nendstream",
     )
     data = bytearray(b"%PDF-1.4\n")
@@ -24,4 +26,4 @@ def make_blank_pdf(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    make_blank_pdf(Path(sys.argv[1]))
+    make_blank_pdf(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 1)
